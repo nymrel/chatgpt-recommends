@@ -235,6 +235,7 @@
           <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"></path></svg>
           Try an example
         </button>
+        <p class="help" id="storageStatus" role="status" aria-live="polite" hidden></p>
 
         <label class="field">
           <span class="lab">What's your business called? * <span class="code-chip">business name</span></span>
@@ -265,8 +266,8 @@
 
       <div class="output">
         <div class="bench-head">
-          <span><span class="dot"></span>Your AI verdict</span>
-          <span id="scoreMeta" class="mono" style="font-size:0.68rem">No answers yet</span>
+          <span><span class="dot"></span>Pasted-answer check</span>
+          <span id="scoreMeta" role="status" aria-live="polite" aria-atomic="true" class="mono" style="font-size:0.68rem">No answers yet</span>
         </div>
         <div class="verdict-body">
           <div class="empty-state" id="verdictEmpty">
@@ -278,13 +279,13 @@
               </svg>
             </div>
             <p class="es-line">No answers yet.</p>
-            <p class="es-hint" id="verdictEmptyHint">ChatGPT can't recommend what you haven't asked it about. Fill in your details, then run the three prompts below.</p>
+            <p class="es-hint" id="verdictEmptyHint">Fill in your details, run the prompts yourself, and paste the replies here.</p>
           </div>
 
           <div id="verdictResult" hidden>
             <div class="verdict-badge bad" id="verdictBadge">
               <div class="vb-score" id="vbScore">0<small>/100</small></div>
-              <div class="vb-band" id="vbBand">Invisible to AI</div>
+              <div class="vb-band" id="vbBand">No mention</div>
             </div>
             <p class="verdict-reading" id="verdictReading"></p>
             <div class="chip-list" id="chipList"></div>
@@ -300,7 +301,7 @@
     <div class="prompts-head">
       <div class="kicker">The prompts</div>
       <h2 style="margin-bottom:0.4rem">Run these in ChatGPT, paste the answers</h2>
-      <p style="color:var(--ink-dim);max-width:44em;margin:0">Copy each prompt, ask ChatGPT (or Claude, Perplexity, Gemini), then paste its answer back. The first three are free. Each answer is scored the moment you paste it.</p>
+      <p style="color:var(--ink-dim);max-width:44em;margin:0">Copy each prompt, ask ChatGPT (or Claude, Perplexity, Gemini), then paste its answer back. The first three are free. Only replies bound to the current prompt and business details are scored. This is a self-reported text heuristic, not verified recommendation or ranking.</p>
     </div>
 
     <div class="prompt-grid" id="promptGrid">
@@ -315,7 +316,9 @@
           <span class="pc-q" id="q1">Fill in your details above to build this prompt.</span>
           <button class="btn btn-sm pc-copy" id="copy1" type="button" disabled>Copy prompt</button>
         </div>
-        <textarea class="pc-paste" id="paste1" placeholder="Paste the answer here" aria-label="Paste the answer to prompt 1"></textarea>
+        <textarea class="pc-paste" id="paste1" placeholder="Paste the answer here" aria-label="Paste the answer to prompt 1" aria-describedby="answerNotice1"></textarea>
+        <p class="help" id="answerNotice1" hidden></p>
+        <button class="btn btn-sm" id="confirmAnswer1" type="button" hidden>Confirm answer matches current prompt</button>
         <span class="tag brass pc-demo-tag" id="demoTag" hidden>demo text — not a real ChatGPT answer</span>
       </div>
 
@@ -329,7 +332,9 @@
           <span class="pc-q" id="q2">Fill in your details above to build this prompt.</span>
           <button class="btn btn-sm pc-copy" id="copy2" type="button" disabled>Copy prompt</button>
         </div>
-        <textarea class="pc-paste" id="paste2" placeholder="Paste the answer here" aria-label="Paste the answer to prompt 2"></textarea>
+        <textarea class="pc-paste" id="paste2" placeholder="Paste the answer here" aria-label="Paste the answer to prompt 2" aria-describedby="answerNotice2"></textarea>
+        <p class="help" id="answerNotice2" hidden></p>
+        <button class="btn btn-sm" id="confirmAnswer2" type="button" hidden>Confirm answer matches current prompt</button>
       </div>
 
       <div class="prompt-card" id="card3">
@@ -342,7 +347,9 @@
           <span class="pc-q" id="q3">Fill in your details above to build this prompt.</span>
           <button class="btn btn-sm pc-copy" id="copy3" type="button" disabled>Copy prompt</button>
         </div>
-        <textarea class="pc-paste" id="paste3" placeholder="Paste the answer here" aria-label="Paste the answer to prompt 3"></textarea>
+        <textarea class="pc-paste" id="paste3" placeholder="Paste the answer here" aria-label="Paste the answer to prompt 3" aria-describedby="answerNotice3"></textarea>
+        <p class="help" id="answerNotice3" hidden></p>
+        <button class="btn btn-sm" id="confirmAnswer3" type="button" hidden>Confirm answer matches current prompt</button>
       </div>
 
       <div class="prompt-card locked">
@@ -613,6 +620,43 @@
   var INPUTS_KEY  = 'jbt.recommends.inputs';
   var ANSWERS_KEY = 'jbt.recommends.answers';
   var HINT_KEY    = 'jbt.recommends.hinted';
+  var STATE_KEY   = 'jbt.recommends.state.v2';
+  var slots = [emptySlot(), emptySlot(), emptySlot()];
+  var copyContexts = [null, null, null];
+  var demoMode = false, demoBackup = null;
+  var lastSavedRaw = null, unsaved = false;
+  var storageStatus = document.getElementById('storageStatus');
+  var answerNotices = [1, 2, 3].map(function (i) { return document.getElementById('answerNotice' + i); });
+  var confirmButtons = [1, 2, 3].map(function (i) { return document.getElementById('confirmAnswer' + i); });
+
+  function emptySlot() { return {text:'', context:null, origin:'empty'}; }
+  function contextKey(v, idx) {
+    if (!inputsReady(v)) return null;
+    return JSON.stringify({name:v.name, city:v.city, cat:v.cat, comp:v.comp, prompt:buildPrompts(v)[idx]});
+  }
+  function eligibleAnswer(idx, v, includeDemo) {
+    var slot = slots[idx], key = contextKey(v, idx), text = paste[idx].value;
+    if (!key || !text.trim() || slot.text !== text || slot.context !== key) return '';
+    return slot.origin === 'user' && !demoMode || includeDemo && demoMode && slot.origin === 'demo' ? text : '';
+  }
+  function answerStatus(idx, v) {
+    if (!paste[idx].value.trim()) return 'idle';
+    if (eligibleAnswer(idx, v, true)) return 'ready';
+    return slots[idx].context ? 'stale' : 'unbound';
+  }
+  function setAnswerNotice(idx, status, v) {
+    var held = status === 'stale' || status === 'unbound';
+    var text = held ? 'This reply is kept locally but not scored. Clear it and paste a new reply, or confirm it belongs to the current prompt and business.' : '';
+    if (answerNotices[idx].textContent !== text) answerNotices[idx].textContent = text;
+    answerNotices[idx].hidden = !held;
+    confirmButtons[idx].hidden = !held || !inputsReady(v);
+  }
+  function setStorageNotice(text) {
+    if (!storageStatus) return;
+    if (storageStatus.textContent !== text) storageStatus.textContent = text;
+    storageStatus.hidden = !text;
+  }
+
 
   /* ---------- prompt builders (free 1-3) ---------- */
   function buildPrompts(v) {
@@ -717,6 +761,8 @@
 
   var STATUS_META = {
     idle:      { text: 'Awaiting answer',   cls: 'idle' },
+    stale:     { text: 'Held — prompt changed', cls: 'warn' },
+    unbound:   { text: 'Held — unbound answer', cls: 'warn' },
     absent:    { text: 'Not mentioned',     cls: 'bad'  },
     mentioned: { text: 'Mentioned',         cls: 'warn' },
     leads:     { text: 'Leads the answer',  cls: 'ok'   },
@@ -724,17 +770,17 @@
   };
 
   function band(score) {
-    if (score < 25) return { key: 'bad',   word: 'Invisible to AI', reading: "Right now, when your customers ask AI who to hire, your name doesn't come up." };
-    if (score < 55) return { key: 'warn',  word: 'On the radar',    reading: "You get a mention, but you're one of the crowd — not the answer." };
-    if (score < 80) return { key: 'brass', word: 'In the running',  reading: "You show up and make the shortlist. Close, but not locked in." };
-    return { key: 'ok', word: 'Recommended', reading: "When customers ask, AI points them to you. That's the goal." };
+    if (score < 25) return { key: 'bad', word: 'Low mention score', reading: 'The pasted replies did not mention the business prominently or contained a negative-context flag.' };
+    if (score < 55) return { key: 'warn', word: 'Some mentions', reading: 'The pasted replies contain limited or mixed mention signals.' };
+    if (score < 80) return { key: 'brass', word: 'Mixed prominence', reading: 'The pasted replies mention the business, but prominence varies.' };
+    return { key: 'ok', word: 'Prominent mentions', reading: 'The business appears prominently in the pasted replies by this text heuristic.' };
   }
 
   /* ================= UI update ================= */
   function setChip(el, status) {
     var m = STATUS_META[status] || STATUS_META.idle;
     el.className = 'pill ' + m.cls;
-    el.textContent = m.text;
+    if (el.textContent !== m.text) el.textContent = m.text;
   }
 
   function setActionBar(on) {
@@ -761,29 +807,36 @@
     return v;
   }
 
+  function setScoreMeta(text) { if (scoreMeta.textContent !== text) scoreMeta.textContent = text; }
   function recompute() {
     var v = updatePrompts();
 
-    /* keep the audit mailto in sync with the latest score (set at the end) */
     if (!inputsReady(v)) {
-      /* still score any pasted answers we can (name needed) — without a name, nothing to score */
-      for (var k = 0; k < 3; k++) setChip(chips[k], paste[k].value.trim() ? 'idle' : 'idle');
-      showEmpty("ChatGPT can't recommend what you haven't asked it about. Fill in your details, then run the three prompts below.");
+      for (var k = 0; k < 3; k++) {
+        var held = answerStatus(k, v);
+        setChip(chips[k], held);
+        setAnswerNotice(k, held, v);
+      }
+      showEmpty('Complete the business details to build the prompts. Existing replies are held until their context matches.');
       updateAuditLink(null);
       return;
     }
 
     var results = [];
     var pastedScores = [];
+    var hasHeld = false;
     for (var i = 0; i < 3; i++) {
-      var r = scoreAnswer(paste[i].value, v.name, v.comp);
+      var status = answerStatus(i, v);
+      var r = status === 'ready' ? scoreAnswer(eligibleAnswer(i, v, true), v.name, v.comp) : {status:status, score:null};
       results.push(r);
       setChip(chips[i], r.status);
+      setAnswerNotice(i, status, v);
       if (r.score !== null) pastedScores.push(r.score);
+      if (status === 'stale' || status === 'unbound') hasHeld = true;
     }
 
     if (pastedScores.length === 0) {
-      showEmpty("ChatGPT can't recommend what you haven't asked it about. Copy prompt 01 into ChatGPT, then paste the answer back.");
+      showEmpty(hasHeld ? 'Replies are held. Run the current prompts and replace or confirm each reply before scoring.' : 'Copy a prompt, run it yourself, then paste the reply here.');
       updateAuditLink(null);
       return;
     }
@@ -795,7 +848,7 @@
     vbScore.innerHTML = overall + '<small>/100</small>';
     vbBand.textContent = b.word;
     verdictReading.textContent = b.reading;
-    scoreMeta.textContent = 'based on ' + pastedScores.length + ' of 3 answers';
+    setScoreMeta((demoMode ? 'Synthetic example · ' : 'Self-reported · ') + pastedScores.length + ' of 3 answers');
 
     /* per-prompt chip list */
     chipList.innerHTML = '';
@@ -822,14 +875,19 @@
     verdictResult.hidden = false;
     setActionBar(true);
     updateAuditLink(overall);
-    lastVerdict = { score: overall, band: b, name: v.name };
+    lastVerdict = { score: overall, band: b, name: v.name, count: pastedScores.length, isDemo: demoMode };
+    document.getElementById('downloadCardBtn').disabled = false;
+    document.getElementById('downloadCardBtnMobile').disabled = false;
   }
 
   function showEmpty(hintText) {
     if (verdictEmptyHint && hintText) verdictEmptyHint.textContent = hintText;
     verdictResult.hidden = true;
     verdictEmpty.hidden = false;
-    scoreMeta.textContent = 'No answers yet';
+    setScoreMeta('No answers scored');
+    vbScore.textContent = ''; vbBand.textContent = ''; verdictReading.textContent = ''; chipList.textContent = '';
+    document.getElementById('downloadCardBtn').disabled = true;
+    document.getElementById('downloadCardBtnMobile').disabled = true;
     setActionBar(false);
     lastVerdict = null;
   }
@@ -852,8 +910,7 @@
       el.classList.remove('err');
       if (el.value.trim()) el.classList.add('ok'); else el.classList.remove('ok');
       if (msgEl) msgEl.hidden = true;
-      clearDemoIfEditing();
-      persistInputs();
+      persistState();
       recompute();
     });
     el.addEventListener('blur', function () {
@@ -881,59 +938,63 @@
     } else {
       compMsg.hidden = true;
     }
-    clearDemoIfEditing();
-    persistInputs();
+    persistState();
     recompute();
   });
 
-  /* ---------- paste textareas ---------- */
+  /* ---------- paste / explicit context confirmation ---------- */
   paste.forEach(function (ta, idx) {
     ta.addEventListener('input', function () {
-      if (idx === 0) clearDemo();
-      persistAnswers();
+      var value = ta.value, v = readInputs(), key = contextKey(v, idx), old = slots[idx];
+      if (!value.trim()) slots[idx] = emptySlot();
+      else if (value === old.text) { /* Keep original binding, including stale status. */ }
+      else if (key && (demoMode || (old.context === key && old.origin === 'user') || (!old.text.trim() && (!copyContexts[idx] || copyContexts[idx] === key)))) {
+        slots[idx] = {text:value, context:key, origin:demoMode ? 'demo' : 'user'};
+      } else slots[idx] = {text:value, context:null, origin:demoMode ? 'demo' : 'user'};
+      persistState();
       recompute();
+    });
+    confirmButtons[idx].addEventListener('click', function () {
+      var v = readInputs(), key = contextKey(v, idx);
+      if (!key || !ta.value.trim()) return;
+      slots[idx] = {text:ta.value, context:key, origin:demoMode ? 'demo' : 'user'};
+      copyContexts[idx] = key;
+      persistState(); recompute();
     });
   });
 
-  /* ---------- copy prompt buttons ---------- */
+  /* Copy context is a local reminder only; it doesn't prove where a reply came from. */
   copyBtns.forEach(function (btn, idx) {
     btn.addEventListener('click', function () {
       if (btn.disabled) return;
-      var text = qEls[idx].textContent;
-      JB.copy(text, 'Prompt copied — paste it into ChatGPT, then bring the answer back');
+      copyContexts[idx] = contextKey(readInputs(), idx);
+      JB.copy(qEls[idx].textContent, 'Prompt copied — paste it into ChatGPT, then bring the answer back');
     });
   });
 
-  /* ---------- demo / try-example ---------- */
-  var DEMO_ANSWER = "[demo answer] Sunrise Roast is widely considered the best coffee roaster in Portland — small-batch beans, consistently strong reviews, and a cozy taproom locals love. You might also look at Blue Door Beans, but most people point to Sunrise Roast first.";
-
-  function clearDemo() {
-    if (demoTag) demoTag.hidden = true;
-  }
-  function clearDemoIfEditing() {
-    /* editing the inputs after a demo means it's no longer the canned example */
-    if (demoTag && !demoTag.hidden) demoTag.hidden = true;
-  }
-
+  /* ---------- isolated in-memory example ---------- */
+  var DEMO_ANSWER = "[demo answer] Sunrise Roast is a fictional coffee roaster in Portland. This example text mentions Sunrise Roast first.";
   var tryExampleBtn = document.getElementById('tryExampleBtn');
+  function closeExample() {
+    if (!demoMode) return;
+    demoMode = false;
+    applyState(demoBackup);
+    demoBackup = null;
+    tryExampleBtn.textContent = 'Try an example';
+    if (demoTag) demoTag.hidden = true;
+    recompute();
+  }
   tryExampleBtn.addEventListener('click', function () {
-    nameEl.value = 'Sunrise Roast';
-    cityEl.value = 'Portland';
-    catEl.value  = 'coffee roaster';
-    compEl.value = 'Blue Door Beans';
-    [nameEl, cityEl, catEl].forEach(function (el) { el.dataset.touched = '1'; el.classList.add('ok'); el.classList.remove('err'); });
-    document.getElementById('bizNameMsg').hidden = true;
-    document.getElementById('bizCityMsg').hidden = true;
-    document.getElementById('bizCatMsg').hidden = true;
-    compMsg.hidden = true;
-
+    if (demoMode) { closeExample(); return; }
+    demoBackup = snapshot();
+    demoMode = true;
+    applyState({v:2, inputs:{name:'Sunrise Roast',city:'Portland',cat:'coffee roaster',comp:'Blue Door Beans'}, slots:[emptySlot(),emptySlot(),emptySlot()]});
+    slots[0] = {text:DEMO_ANSWER, context:contextKey(readInputs(),0), origin:'demo'};
     paste[0].value = DEMO_ANSWER;
     if (demoTag) demoTag.hidden = false;
-
-    persistInputs();
-    persistAnswers();
+    tryExampleBtn.textContent = 'Exit example';
     recompute();
-    JB.toast('Example filled in — edit any field to make it yours');
+    JB.toast('Synthetic example only. Exit to return to your draft.');
   });
 
   /* ---------- share card (canvas 1200x630) ---------- */
@@ -969,6 +1030,7 @@
   }
 
   function drawCard() {
+    recompute();
     if (!lastVerdict) { JB.toast('Run at least one prompt first'); return; }
     var score = lastVerdict.score;
     var b = lastVerdict.band;
@@ -992,7 +1054,7 @@
     ctx.fillStyle = '#c98ba6';
     ctx.font = '600 24px "Instrument Sans", Arial, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('C H A T G P T   R E C O M M E N D A T I O N   C H E C K', 80, 96);
+    ctx.fillText('PASTED REPLY CHECK', 80, 96);
 
     /* ring */
     var cx = 250, cy = 340, r = 140;
@@ -1020,7 +1082,7 @@
     var rx = 470;
     ctx.textAlign = 'left';
     ctx.fillStyle = BAND_HEX[b.key] || '#ebe8e0';
-    ctx.font = '400 78px Georgia, "Times New Roman", serif';
+    ctx.font = '400 52px Georgia, "Times New Roman", serif';
     ctx.fillText(b.word, rx, 300);
 
     ctx.fillStyle = '#a8a49b';
@@ -1029,7 +1091,8 @@
 
     ctx.fillStyle = '#c9c5bc';
     ctx.font = '400 26px "Instrument Sans", Arial, sans-serif';
-    wrapText(ctx, b.reading, rx, 410, 660, 38, 3);
+    ctx.fillText((lastVerdict.isDemo ? 'Synthetic example' : 'Self-reported') + ' · ' + lastVerdict.count + ' of 3 answers', rx, 403);
+    wrapText(ctx, 'Local text heuristic, not verified AI recommendation.', rx, 445, 660, 38, 3);
 
     /* footer */
     ctx.fillStyle = '#86827a';
@@ -1053,56 +1116,112 @@
 
   /* ---------- reset ---------- */
   function resetAll() {
-    nameEl.value = ''; cityEl.value = ''; catEl.value = ''; compEl.value = '';
-    [nameEl, cityEl, catEl, compEl].forEach(function (el) { el.classList.remove('ok', 'err'); delete el.dataset.touched; });
-    ['bizNameMsg', 'bizCityMsg', 'bizCatMsg', 'bizCompMsg'].forEach(function (id) {
-      var m = document.getElementById(id); if (m) m.hidden = true;
-    });
-    paste.forEach(function (ta) { ta.value = ''; });
-    clearDemo();
-    try { localStorage.removeItem(INPUTS_KEY); localStorage.removeItem(ANSWERS_KEY); } catch (e) {}
-    updatePrompts();
-    for (var i = 0; i < 3; i++) setChip(chips[i], 'idle');
-    showEmpty("ChatGPT can't recommend what you haven't asked it about. Fill in your details, then run the three prompts below.");
-    JB.toast('Cleared — starting fresh');
+    if (demoMode) { closeExample(); return; }
+    applyState({v:2,inputs:{name:'',city:'',cat:'',comp:''},slots:[emptySlot(),emptySlot(),emptySlot()]});
+    var cleared = false;
+    try {
+      [STATE_KEY, INPUTS_KEY, ANSWERS_KEY].forEach(function (key) { localStorage.removeItem(key); });
+      cleared = [STATE_KEY, INPUTS_KEY, ANSWERS_KEY].every(function (key) { return localStorage.getItem(key) === null; });
+      if (cleared) { lastSavedRaw = null; unsaved = false; }
+    } catch (e) {}
+    setStorageNotice(cleared ? '' : 'Fields cleared, but saved draft removal could not be verified. Check browser storage.');
+    if (!cleared) unsaved = true;
+    recompute();
+    if (cleared) JB.toast('Cleared — starting fresh');
     nameEl.focus();
   }
   document.getElementById('resetBtn').addEventListener('click', resetAll);
   document.getElementById('resetBtn2').addEventListener('click', resetAll);
   document.getElementById('resetBtnMobile').addEventListener('click', resetAll);
 
-  /* ---------- persistence ---------- */
-  function persistInputs() {
-    try {
-      localStorage.setItem(INPUTS_KEY, JSON.stringify({
-        name: nameEl.value, city: cityEl.value, cat: catEl.value, comp: compEl.value
-      }));
-    } catch (e) {}
+  /* ---------- single-record local evidence state ---------- */
+  function snapshot() {
+    return {v:2, inputs:{name:nameEl.value,city:cityEl.value,cat:catEl.value,comp:compEl.value},
+      slots:slots.map(function (slot, idx) {
+        return slot.text === paste[idx].value ? {text:slot.text, context:slot.context, origin:slot.origin} :
+          {text:paste[idx].value, context:null, origin:'legacy'};
+      })};
   }
-  function persistAnswers() {
+  function textValue(value) { return typeof value === 'string' ? value : ''; }
+  function applyState(state) {
+    var input = state && state.inputs || {};
+    nameEl.value = textValue(input.name); cityEl.value = textValue(input.city);
+    catEl.value = textValue(input.cat); compEl.value = textValue(input.comp);
+    [nameEl, cityEl, catEl, compEl].forEach(function (el) {
+      el.classList.remove('ok','err'); delete el.dataset.touched;
+      if (el.value.trim()) el.classList.add('ok');
+    });
+    ['bizNameMsg','bizCityMsg','bizCatMsg','bizCompMsg'].forEach(function (id) {
+      var node = document.getElementById(id); if (node) node.hidden = true;
+    });
+    slots = [0,1,2].map(function (idx) {
+      var slot = state && Array.isArray(state.slots) && state.slots[idx] || {};
+      var text = textValue(slot.text);
+      if (!text.trim()) return emptySlot();
+      var origin = slot.origin === 'user' || demoMode && slot.origin === 'demo' ? slot.origin : 'legacy';
+      return {text:text, origin:origin, context:origin === 'legacy' ? null : textValue(slot.context) || null};
+    });
+    paste.forEach(function (ta, idx) { ta.value = slots[idx].text; });
+    copyContexts = [null,null,null];
+  }
+  function persistState() {
+    if (demoMode) return true;
+    var raw = JSON.stringify(snapshot());
     try {
-      localStorage.setItem(ANSWERS_KEY, JSON.stringify({
-        a1: paste[0].value, a2: paste[1].value, a3: paste[2].value
-      }));
-    } catch (e) {}
+      if (localStorage.getItem(STATE_KEY) !== lastSavedRaw) throw new Error('Different saved draft');
+      localStorage.setItem(STATE_KEY, raw);
+      if (localStorage.getItem(STATE_KEY) !== raw) throw new Error('Unverified save');
+      lastSavedRaw = raw; unsaved = false; setStorageNotice('');
+      // Remove only the obsolete keys owned by this tool after verified v2 save.
+      try {
+        localStorage.removeItem(INPUTS_KEY); localStorage.removeItem(ANSWERS_KEY);
+      } catch (e) { setStorageNotice('The current draft is saved, but the older local copy may remain.'); }
+      return true;
+    } catch (e) {
+      unsaved = true;
+      setStorageNotice('Draft changes are not verified as saved. Another tab or browser storage may be involved. Keep a copy before reloading.');
+      return false;
+    }
+  }
+  function parseState(raw) {
+    if (raw === null) return {v:2,inputs:{},slots:[]};
+    var state = JSON.parse(raw);
+    if (!state || state.v !== 2 || !state.inputs || !Array.isArray(state.slots) || state.slots.length !== 3) throw new Error('Unreadable draft');
+    return state;
   }
   function restore() {
     try {
+      var raw = localStorage.getItem(STATE_KEY);
+      lastSavedRaw = raw;
+      if (raw !== null) { applyState(parseState(raw)); return; }
       var inp = JSON.parse(localStorage.getItem(INPUTS_KEY) || 'null');
-      if (inp) {
-        if (inp.name) { nameEl.value = inp.name; nameEl.classList.add('ok'); }
-        if (inp.city) { cityEl.value = inp.city; cityEl.classList.add('ok'); }
-        if (inp.cat)  { catEl.value  = inp.cat;  catEl.classList.add('ok'); }
-        if (inp.comp) compEl.value = inp.comp;
-      }
       var ans = JSON.parse(localStorage.getItem(ANSWERS_KEY) || 'null');
-      if (ans) {
-        if (ans.a1) paste[0].value = ans.a1;
-        if (ans.a2) paste[1].value = ans.a2;
-        if (ans.a3) paste[2].value = ans.a3;
+      if (inp || ans) {
+        applyState({v:2, inputs:inp || {}, slots:[1,2,3].map(function (i) { return {text:textValue(ans && ans['a'+i]),origin:'legacy',context:null}; })});
+        persistState();
       }
-    } catch (e) {}
+    } catch (e) {
+      unsaved = true; setStorageNotice('Saved draft could not be read. No previous reply has been admitted.');
+    }
   }
+  window.addEventListener('storage', function (event) {
+    if (event.key !== STATE_KEY && event.key !== null) return;
+    try {
+      if (event.storageArea !== localStorage) return;
+      var currentRaw = localStorage.getItem(STATE_KEY);
+      if (currentRaw !== event.newValue || currentRaw === lastSavedRaw) return;
+      if (unsaved) {
+        setStorageNotice('A saved draft changed in another tab. Your unsaved fields are kept here; copy them before reloading.');
+        return;
+      }
+      var state = parseState(currentRaw);
+      lastSavedRaw = currentRaw;
+      if (demoMode) { demoBackup = state; setStorageNotice('Another tab updated your saved draft. Exit the example to return to it.'); return; }
+      applyState(state);
+      setStorageNotice('Saved draft updated in another tab.');
+      recompute();
+    } catch (e) { unsaved = true; setStorageNotice('Another tab changed the draft, but it could not be read. Keep a copy before reloading.'); }
+  });
 
   /* ---------- first-run hint ---------- */
   if (hintEl) {
@@ -1121,9 +1240,9 @@
     band: band,
     normalize: normalize,
     PROMPT_LABELS: PROMPT_LABELS.slice(),
-    getInputs: readInputs,
-    getPrompts: function () { return buildPrompts(readInputs()); },
-    getAnswers: function () { return paste.map(function (ta) { return ta.value; }); }
+    getInputs: function () { return demoMode ? {name:'',city:'',cat:'',comp:[]} : readInputs(); },
+    getPrompts: function () { return demoMode ? ['','',''] : buildPrompts(readInputs()); },
+    getAnswers: function () { var v = readInputs(); return [0,1,2].map(function (i) { return eligibleAnswer(i, v, false); }); }
   };
 
   /* ---------- init ---------- */
