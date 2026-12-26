@@ -50,3 +50,60 @@ test('copying old prompt then changing context cannot silently bind delayed past
  await context(page);await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}});});
  await page.locator('#copy1').click();await page.locator('#bizCity').fill('Tacoma');await page.locator('#paste1').fill(answer);await expect(page.locator('#chip1')).toHaveText('Held — unbound answer');expect(await answers(page)).toEqual(['','','']);await page.locator('#confirmAnswer1').click();expect(await answers(page)).toEqual([answer,'','']);
 });
+
+const copyKey='jbt.recommends.copy-context.v1';
+const historyKey='nymrelRecommendsCopyContextV1';
+const delayed='Synthetic Studio is a leading software studio in Portland.';
+async function mockCopy(page){await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.lastPrompt=value;}}});});}
+async function checkDelayed(page){await page.locator('#paste1').fill(delayed);await expect(page.locator('#confirmAnswer1')).toBeVisible();expect(await answers(page)).toEqual(['','','']);await expect(page.locator('#downloadCardBtn')).toBeDisabled();await expect(page.locator('#downloadCardBtnMobile')).toBeDisabled();}
+for(const scenario of ['reload','other-tab','example-roundtrip'])test(`delayed originally copied reply stays held after ${scenario}`,async({page,context:browserContext})=>{
+ await context(page);await mockCopy(page);await page.locator('#copy1').click();expect(await page.evaluate(()=>window.lastPrompt)).toContain('Portland');
+ let other=null;
+ if(scenario==='other-tab'){other=await browserContext.newPage();await other.goto(path);await other.locator('#bizCity').fill('Tacoma');await expect(page.locator('#bizCity')).toHaveValue('Tacoma');}
+ else await page.locator('#bizCity').fill('Tacoma');
+ if(scenario==='reload'){await page.reload();await mockCopy(page);}
+ if(scenario==='example-roundtrip'){await page.locator('#tryExampleBtn').click();await page.locator('#copy1').click();await page.locator('#tryExampleBtn').click();}
+ await checkDelayed(page);
+ await page.locator('#paste1').fill('');await page.locator('#copy1').click();await page.locator('#paste1').fill('Synthetic Studio serves Tacoma.');
+ expect(await answers(page)).toEqual(['Synthetic Studio serves Tacoma.','','']);if(other) await other.close();
+});
+test('copy reminder uses verified same-tab history when session storage is a no-op',async({page})=>{
+ await context(page);await mockCopy(page);
+ await page.evaluate(({key})=>{const original=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k===key)return;return original.call(this,k,v);};history.replaceState({unrelated:'keep'},document.title);},{key:copyKey});
+ await page.locator('#copy1').click();expect(await page.evaluate(k=>history.state[k].slots[0],historyKey)).toContain('Portland');
+ await page.locator('#bizCity').fill('Tacoma');await page.reload();await checkDelayed(page);
+ expect(await page.evaluate(()=>history.state?.unrelated)).toBe('keep');
+});
+test('unrecoverable or erased reminder is uncertain, but explicit confirmation works',async({page})=>{
+ await context(page);await mockCopy(page);await page.locator('#copy1').click();await page.locator('#bizCity').fill('Tacoma');
+ await page.evaluate(key=>sessionStorage.removeItem(key),copyKey);await page.reload();await checkDelayed(page);
+ await expect(page.locator('#copyTrackingStatus')).toContainText('could not recover');
+ await page.locator('#confirmAnswer1').click();expect(await answers(page)).toEqual([delayed,'','']);
+});
+test('both copy reminder stores blocked prevents automatic copy and makes manual answer explicit',async({page})=>{
+ await context(page);await mockCopy(page);
+ await page.evaluate(key=>{const orig=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k===key)return;return orig.call(this,k,v);};history.replaceState=()=>{};},copyKey);
+ await page.locator('#copy1').click();expect(await page.evaluate(()=>window.lastPrompt||'')).toBe('');
+ await expect(page.locator('#copyTrackingStatus')).toContainText('copy it manually');
+ await page.locator('#bizCity').fill('Tacoma');await checkDelayed(page);await page.locator('#confirmAnswer1').click();expect(await answers(page)).toEqual([delayed,'','']);
+});
+test('malformed reminder on reload fails closed while normal fresh manual slots remain available',async({page})=>{
+ await context(page);await page.evaluate(key=>sessionStorage.setItem(key,'{"v":1,"revision":1,"slots":["broken",null,null]}'),copyKey);
+ await page.reload();await checkDelayed(page);await page.locator('#confirmAnswer1').click();expect(await answers(page)).toEqual([delayed,'','']);
+ await page.locator('#resetBtn').click();expect(await page.evaluate(k=>sessionStorage.getItem(k),copyKey)).toBeNull();
+ await context(page);await page.locator('#paste1').fill(answer);expect(await answers(page)).toEqual([answer,'','']);
+});
+test('overlapping async copy cannot overwrite a newly requested binding',async({page})=>{
+ await context(page);await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:value=>new Promise(resolve=>{window.finishCopy=()=>{window.lastPrompt=value;resolve();};})}});});
+ await page.locator('#copy1').click();await page.locator('#bizCity').fill('Tacoma');await page.locator('#copy1').click();
+ await expect(page.locator('#copyTrackingStatus')).toContainText('still finishing');await page.evaluate(()=>window.finishCopy());
+ await checkDelayed(page);await page.locator('#paste1').fill('');await mockCopy(page);await page.locator('#copy1').click();await page.locator('#paste1').fill('Synthetic Studio serves Tacoma.');expect(await answers(page)).toEqual(['Synthetic Studio serves Tacoma.','','']);
+});
+
+test('sibling reset scrubs old prompt text but conservatively holds its delayed reply',async({page,context:browserContext})=>{
+ await context(page);await mockCopy(page);await page.locator('#copy1').click();
+ const other=await browserContext.newPage();await other.goto(path);await other.locator('#resetBtn').click();
+ await expect(page.locator('#bizName')).toHaveValue('');
+ const saved=await page.evaluate(key=>sessionStorage.getItem(key),copyKey);expect(saved).not.toContain('Portland');expect(JSON.parse(saved).slots[0]).toBe('uncertain');
+ await context(page,name,'Tacoma');await checkDelayed(page);await page.locator('#paste1').fill('');await page.locator('#copy1').click();await page.locator('#paste1').fill('Synthetic Studio serves Tacoma.');expect(await answers(page)).toEqual(['Synthetic Studio serves Tacoma.','','']);await other.close();
+});

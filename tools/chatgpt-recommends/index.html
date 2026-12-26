@@ -236,6 +236,7 @@
           Try an example
         </button>
         <p class="help" id="storageStatus" role="status" aria-live="polite" hidden></p>
+        <p class="help" id="copyTrackingStatus" role="status" aria-live="polite" hidden></p>
 
         <label class="field">
           <span class="lab">What's your business called? * <span class="code-chip">business name</span></span>
@@ -622,7 +623,11 @@
   var HINT_KEY    = 'jbt.recommends.hinted';
   var STATE_KEY   = 'jbt.recommends.state.v2';
   var slots = [emptySlot(), emptySlot(), emptySlot()];
-  var copyContexts = [null, null, null];
+  var COPY_KEY = 'jbt.recommends.copy-context.v1';
+  var COPY_HISTORY_KEY = 'nymrelRecommendsCopyContextV1';
+  var COPY_UNKNOWN = 'uncertain';
+  var copyContexts = [null, null, null], copyRevision = 0, copyInFlight = null;
+  var copyTrackingStatus = document.getElementById('copyTrackingStatus');
   var demoMode = false, demoBackup = null;
   var lastSavedRaw = null, unsaved = false;
   var storageStatus = document.getElementById('storageStatus');
@@ -646,7 +651,7 @@
   }
   function setAnswerNotice(idx, status, v) {
     var held = status === 'stale' || status === 'unbound';
-    var text = held ? 'This reply is kept locally but not scored. Clear it and paste a new reply, or confirm it belongs to the current prompt and business.' : '';
+    var text = held ? 'This reply is kept locally but not scored. Clear it, copy the current prompt and paste a new reply, or confirm it belongs to the current prompt and business.' : '';
     if (answerNotices[idx].textContent !== text) answerNotices[idx].textContent = text;
     answerNotices[idx].hidden = !held;
     confirmButtons[idx].hidden = !held || !inputsReady(v);
@@ -655,6 +660,101 @@
     if (!storageStatus) return;
     if (storageStatus.textContent !== text) storageStatus.textContent = text;
     storageStatus.hidden = !text;
+  }
+
+  function setCopyNotice(text) {
+    if (copyTrackingStatus.textContent !== text) copyTrackingStatus.textContent = text;
+    copyTrackingStatus.hidden = !text;
+  }
+  function validCopyValue(value, idx) {
+    if (value === null || value === COPY_UNKNOWN) return true;
+    if (typeof value !== 'string') return false;
+    try {
+      var parsed = JSON.parse(value);
+      if (!parsed || typeof parsed.name !== 'string' || typeof parsed.city !== 'string' || typeof parsed.cat !== 'string' ||
+          !Array.isArray(parsed.comp) || parsed.comp.length > 3 || parsed.comp.some(function (x) { return typeof x !== 'string'; })) return false;
+      return contextKey(parsed, idx) === value;
+    } catch (e) { return false; }
+  }
+  function parseCopyRecord(raw) {
+    if (raw == null) return null;
+    var parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || parsed.v !== 1 || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0 ||
+        parsed.revision >= Number.MAX_SAFE_INTEGER - 1 || !Array.isArray(parsed.slots) || parsed.slots.length !== 3 ||
+        !parsed.slots.every(validCopyValue)) throw new Error('Unreadable prompt reminder');
+    return {v:1, revision:parsed.revision, slots:parsed.slots.slice()};
+  }
+  function historyCopyRecord() {
+    var state = history.state;
+    return state && typeof state === 'object' && !Array.isArray(state) && Object.prototype.hasOwnProperty.call(state, COPY_HISTORY_KEY)
+      ? state[COPY_HISTORY_KEY] : null;
+  }
+  function writeHistoryCopy(record) {
+    try {
+      var state = history.state;
+      if (state !== null && (typeof state !== 'object' || Array.isArray(state))) return false;
+      var next = Object.assign({}, state || {});
+      if (record === null) delete next[COPY_HISTORY_KEY]; else next[COPY_HISTORY_KEY] = record;
+      history.replaceState(Object.keys(next).length ? next : null, document.title);
+      return JSON.stringify(historyCopyRecord()) === JSON.stringify(record);
+    } catch (e) { return false; }
+  }
+  function saveCopyTracking() {
+    copyRevision += 1;
+    var record = {v:1, revision:copyRevision, slots:copyContexts.slice()};
+    var raw = JSON.stringify(record);
+    try {
+      sessionStorage.setItem(COPY_KEY, raw);
+      if (sessionStorage.getItem(COPY_KEY) === raw) {
+        // Only retire our own older history fallback; leave other state alone.
+        try { if (historyCopyRecord() !== null) writeHistoryCopy(null); } catch (e) {}
+        return true;
+      }
+    } catch (e) {}
+    // Same-tab history state is a verified fallback when sessionStorage is
+    // blocked/no-op. Never overwrite the cross-tab v2 answer draft for this.
+    return writeHistoryCopy(record);
+  }
+  function restoreCopyTracking() {
+    var records = [], malformed = false, unavailable = false;
+    try { var sessionRaw = sessionStorage.getItem(COPY_KEY); try { var fromSession = parseCopyRecord(sessionRaw); if (fromSession) records.push(fromSession); } catch (e) { malformed = true; } }
+    catch (e) { unavailable = true; }
+    try { var historyRaw = historyCopyRecord(); try { var fromHistory = parseCopyRecord(historyRaw); if (fromHistory) records.push(fromHistory); } catch (e) { malformed = true; } }
+    catch (e) { unavailable = true; }
+    records.sort(function (a,b) { return b.revision - a.revision; });
+    var conflict = records.length > 1 && records[0].revision === records[1].revision &&
+      JSON.stringify(records[0].slots) !== JSON.stringify(records[1].slots);
+    if (records.length) copyRevision = records[0].revision;
+    var navigation = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+    var reload = navigation && navigation.type === 'reload';
+    if (malformed || conflict || (!records.length && (unavailable || reload) && inputsReady(readInputs()))) {
+      copyContexts = [COPY_UNKNOWN,COPY_UNKNOWN,COPY_UNKNOWN];
+      setCopyNotice('This tab could not recover its previous prompt reminder. Confirm pasted replies or copy the current prompt again.');
+    } else if (records.length) copyContexts = records[0].slots;
+    // Initialize even a clean tab, so a missing marker on a later restored
+    // draft is distinguishable from a remembered no-copy state.
+    if (!saveCopyTracking() && inputsReady(readInputs())) {
+      copyContexts = copyContexts.map(function (value) { return value === null ? COPY_UNKNOWN : value; });
+      setCopyNotice('This tab could not save its prompt reminder. Confirm pasted replies if the prompt may have changed.');
+    }
+  }
+  function clearCopyTracking() {
+    copyContexts = [null,null,null];
+    var cleared = false, historyCleared = false;
+    try { sessionStorage.removeItem(COPY_KEY); cleared = sessionStorage.getItem(COPY_KEY) === null; } catch (e) {}
+    try { historyCleared = historyCopyRecord() === null || writeHistoryCopy(null); } catch (e) {}
+    if (cleared && historyCleared) {
+      copyRevision = 0;
+      if (copyInFlight && !copyInFlight.demo) {
+        copyContexts[copyInFlight.idx] = COPY_UNKNOWN;
+        saveCopyTracking();
+        setCopyNotice('A previous prompt copy was still finishing. Confirm the next pasted reply or copy the current prompt again.');
+      } else setCopyNotice('');
+      return true;
+    }
+    copyContexts = [COPY_UNKNOWN,COPY_UNKNOWN,COPY_UNKNOWN];
+    setCopyNotice('Could not verify clearing this tab’s prompt reminder. Confirm pasted replies or copy the current prompt again.');
+    return false;
   }
 
 
@@ -948,7 +1048,7 @@
       var value = ta.value, v = readInputs(), key = contextKey(v, idx), old = slots[idx];
       if (!value.trim()) slots[idx] = emptySlot();
       else if (value === old.text) { /* Keep original binding, including stale status. */ }
-      else if (key && (demoMode || (old.context === key && old.origin === 'user') || (!old.text.trim() && (!copyContexts[idx] || copyContexts[idx] === key)))) {
+      else if (key && (demoMode || (old.context === key && old.origin === 'user') || (!old.text.trim() && (!copyInFlight || copyInFlight.idx !== idx) && (copyContexts[idx] === null || copyContexts[idx] === key)))) {
         slots[idx] = {text:value, context:key, origin:demoMode ? 'demo' : 'user'};
       } else slots[idx] = {text:value, context:null, origin:demoMode ? 'demo' : 'user'};
       persistState();
@@ -958,7 +1058,11 @@
       var v = readInputs(), key = contextKey(v, idx);
       if (!key || !ta.value.trim()) return;
       slots[idx] = {text:ta.value, context:key, origin:demoMode ? 'demo' : 'user'};
-      copyContexts[idx] = key;
+      if (!demoMode) {
+        copyContexts[idx] = key;
+        if (saveCopyTracking()) setCopyNotice('');
+        else setCopyNotice('This tab could not save its prompt reminder. Your explicitly confirmed reply is still attributed to the current prompt.');
+      }
       persistState(); recompute();
     });
   });
@@ -967,8 +1071,29 @@
   copyBtns.forEach(function (btn, idx) {
     btn.addEventListener('click', function () {
       if (btn.disabled) return;
-      copyContexts[idx] = contextKey(readInputs(), idx);
-      JB.copy(qEls[idx].textContent, 'Prompt copied — paste it into ChatGPT, then bring the answer back');
+      var key = contextKey(readInputs(), idx);
+      if (!key) return;
+      if (copyInFlight) {
+        setCopyNotice('A previous prompt copy is still finishing. Wait for it, or select the current prompt manually and confirm the pasted reply.');
+        return;
+      }
+      if (!demoMode) {
+        // Persist the requested prompt before touching the clipboard. A
+        // later async clipboard outcome is not evidence of reply identity.
+        copyContexts[idx] = key;
+        if (!saveCopyTracking()) {
+          copyContexts[idx] = COPY_UNKNOWN;
+          setCopyNotice('This tab could not keep a prompt reminder. Select the prompt text to copy it manually, then confirm the pasted reply.');
+          return;
+        }
+        setCopyNotice('');
+      }
+      var request = {idx:idx, demo:demoMode};
+      copyInFlight = request;
+      function settled() { if (copyInFlight === request) copyInFlight = null; }
+      try {
+        Promise.resolve(JB.copy(qEls[idx].textContent, 'Prompt copied — paste it into ChatGPT, then bring the answer back')).then(settled, settled);
+      } catch (e) { settled(); }
     });
   });
 
@@ -1118,6 +1243,7 @@
   function resetAll() {
     if (demoMode) { closeExample(); return; }
     applyState({v:2,inputs:{name:'',city:'',cat:'',comp:''},slots:[emptySlot(),emptySlot(),emptySlot()]});
+    var copyCleared = clearCopyTracking();
     var cleared = false;
     try {
       [STATE_KEY, INPUTS_KEY, ANSWERS_KEY].forEach(function (key) { localStorage.removeItem(key); });
@@ -1127,7 +1253,7 @@
     setStorageNotice(cleared ? '' : 'Fields cleared, but saved draft removal could not be verified. Check browser storage.');
     if (!cleared) unsaved = true;
     recompute();
-    if (cleared) JB.toast('Cleared — starting fresh');
+    if (cleared && copyCleared) JB.toast('Cleared — starting fresh');
     nameEl.focus();
   }
   document.getElementById('resetBtn').addEventListener('click', resetAll);
@@ -1162,7 +1288,7 @@
       return {text:text, origin:origin, context:origin === 'legacy' ? null : textValue(slot.context) || null};
     });
     paste.forEach(function (ta, idx) { ta.value = slots[idx].text; });
-    copyContexts = [null,null,null];
+    // Restore/sync/demo entry must not rewrite this tab's real copy reminder.
   }
   function persistState() {
     if (demoMode) return true;
@@ -1216,6 +1342,18 @@
       }
       var state = parseState(currentRaw);
       lastSavedRaw = currentRaw;
+      if (currentRaw === null) {
+        // A sibling reset removes the old prompt text from this tab too, but
+        // an outstanding clipboard answer must not become a fresh binding.
+        var uncertain = copyContexts.map(function (value) { return value === null ? null : COPY_UNKNOWN; });
+        var hadReminder = uncertain.some(function (value) { return value === COPY_UNKNOWN; });
+        clearCopyTracking();
+        if (hadReminder) {
+          copyContexts = uncertain;
+          saveCopyTracking();
+          setCopyNotice('Another tab cleared the audit. Previous prompt reminders were retired; confirm delayed replies or copy the current prompt.');
+        }
+      }
       if (demoMode) { demoBackup = state; setStorageNotice('Another tab updated your saved draft. Exit the example to return to it.'); return; }
       applyState(state);
       setStorageNotice('Saved draft updated in another tab.');
@@ -1247,6 +1385,7 @@
 
   /* ---------- init ---------- */
   restore();
+  restoreCopyTracking();
   recompute();
 })();
 </script>
