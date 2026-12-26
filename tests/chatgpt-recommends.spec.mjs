@@ -32,12 +32,10 @@ test("scores and persists inputs without putting them on the network", async ({ 
   await expect(page.locator("#scoreMeta")).toContainText("1 of 3 answers");
   expect(leakedRequests).toEqual([]);
 
-  const stored = await page.evaluate(() => ({
-    inputs: localStorage.getItem("jbt.recommends.inputs"),
-    answers: localStorage.getItem("jbt.recommends.answers"),
-  }));
-  expect(stored.inputs).toContain(businessName);
-  expect(stored.answers).toContain(businessName);
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("jbt.recommends.state.v2")));
+  expect(stored.inputs.name).toBe(businessName);
+  expect(stored.slots[0].text).toBe(pastedAnswer);
+  expect(stored.slots[0].context).toContain(businessName);
 
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.locator("#bizName")).toHaveValue(businessName);
@@ -50,8 +48,9 @@ test("scores and persists inputs without putting them on the network", async ({ 
   const cleared = await page.evaluate(() => ({
     inputs: localStorage.getItem("jbt.recommends.inputs"),
     answers: localStorage.getItem("jbt.recommends.answers"),
+    state: localStorage.getItem("jbt.recommends.state.v2"),
   }));
-  expect(cleared).toEqual({ inputs: null, answers: null });
+  expect(cleared).toEqual({ inputs: null, answers: null, state: null });
 });
 
 test("has no serious accessibility violations", async ({ page }) => {
@@ -73,6 +72,7 @@ test("matches international business names using Unicode whole-phrase boundaries
   await expect(page.locator("#vbScore")).toHaveText("0/100");
 
   await page.locator("#bizName").fill("Café Élan");
+  await page.locator("#paste1").fill("");
   await page.locator("#paste1").fill("CAFE\u0301 E\u0301LAN is the leading coffee shop in Tokyo.");
   await expect(page.locator("#vbScore")).toHaveText("100/100");
 });

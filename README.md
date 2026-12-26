@@ -59,8 +59,7 @@ to email. The free check runs three prompts and gives you a scored verdict on it
 
 ## Privacy
 
-The business details and assistant answers you enter are processed in your browser
-and stored only in that browser's local storage until you reset them. The hosted
+The business details, assistant answers and their exact local prompt contexts are processed in your browser and stored as a single local draft until you reset it. Answers for changed or unbound prompts remain visible but are not scored or handed to the report unless replaced or explicitly confirmed. Older drafts have no proof of prompt context and are held until confirmed. Examples run separately in memory. Each tab keeps a local reminder of the most recently copied prompt for each slot (session storage, with a verified same-tab history fallback) through reloads, sibling draft changes and example visits. If the reminder is uncertain, confirm the reply or copy the current prompt again. If no local reminder can be saved, the copy button asks you to select the prompt text manually and confirm the pasted reply. Reset clears this tool’s draft and its own prompt reminder. A copy reminder is not proof of what was pasted, and it does not follow clipboard text into another tab. Scores and cards report how many self-reported pasted replies were scored; they do not measure general model behavior or verified recommendation. The hosted
 page loads aggregate Vercel Insights analytics, but the tool does not attach your
 form values or pasted answers to those requests. It never calls ChatGPT for you.
 
